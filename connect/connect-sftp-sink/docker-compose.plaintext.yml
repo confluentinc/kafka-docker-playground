@@ -2,6 +2,7 @@
 services:
   sftp-server:
     image: atmoz/sftp
+    platform: linux/amd64
     hostname: sftp-server
     container_name: sftp-server
     ports:
