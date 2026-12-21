@@ -14,6 +14,27 @@ fi
 PLAYGROUND_ENVIRONMENT=${PLAYGROUND_ENVIRONMENT:-"plaintext"}
 playground start-environment --environment "${PLAYGROUND_ENVIRONMENT}" --docker-compose-override-file "${PWD}/docker-compose.plaintext.yml"
 
+# Record the architecture the connect worker actually runs on (s390x certification evidence:
+# under QEMU uname -m would report x86_64)
+log "connect container arch: $(docker exec connect uname -m 2>/dev/null || echo unknown)"
+docker exec connect java -XshowSettings:properties -version 2>&1 | grep -E "os.arch|java.vm.name" || true
+
+# netty.event.group.type defaults to EPOLL only when netty's native epoll library loads, and
+# syslog.ssl.provider defaults to OPENSSL only when netty-tcnative loads; otherwise NIO / JDK.
+log "Resolved native-dependent defaults (netty.event.group.type, syslog.ssl.provider)"
+curl -s -X PUT -H "Content-Type: application/json" \
+     --data '{"connector.class": "io.confluent.connect.syslog.SyslogSourceConnector", "syslog.listener": "TCPSSL", "syslog.port": "5455"}' \
+     http://localhost:8083/connector-plugins/SyslogSourceConnector/config/validate \
+     | jq -r '.configs[].definition | select(.name == "netty.event.group.type" or .name == "syslog.ssl.provider") | "\(.name) = \(.default_value)"'
+
+# s390x: itsthenetwork/alpine-ncat publishes no s390x image, so ncat runs emulated under QEMU,
+# whose AES-NI emulation corrupts TLS. OPENSSL_ia32cap=0x0 disables the emulated AES-NI path.
+# Empty (no-op) off s390x.
+OPENSSL_IA32CAP_ENV=""
+if [ "$(uname -m)" = "s390x" ]; then
+  OPENSSL_IA32CAP_ENV="-e OPENSSL_ia32cap=0x0"
+fi
+
 log "Creating Syslog Source connector"
 playground connector create-or-update --connector syslog-source  << EOF
 {
@@ -37,3 +58,41 @@ sleep 5
 
 log "Verify we have received the data in syslog topic"
 playground topic consume --topic syslog --min-expected-messages 1 --timeout 60
+
+log "Copying certs to container"
+docker cp ${DIR}/example.key.pem connect:/
+docker cp ${DIR}/example.crt.pem connect:/
+
+log "Creating Syslog Source connector with TCPSSL listener (default syslog.ssl.provider)"
+playground connector create-or-update --connector syslog-source-ssl  << EOF
+{
+     "tasks.max": "1",
+     "connector.class": "io.confluent.connect.syslog.SyslogSourceConnector",
+     "syslog.port": "5455",
+     "syslog.listener": "TCPSSL",
+     "topic": "syslog-ssl",
+     "confluent.license": "",
+     "confluent.topic.bootstrap.servers": "broker:9092",
+     "confluent.topic.replication.factor": "1",
+     "syslog.ssl.key.path": "/example.key.pem",
+     "syslog.ssl.cert.chain.path": "/example.crt.pem"
+}
+EOF
+
+sleep 10
+
+log "Test with sample syslog-formatted message sent via ncat over TLS"
+echo "<34>1 2003-10-11T22:14:15.003Z mymachine.example.com su - ID47 - Your refrigerator is running over TLS" | docker run -i --rm --network=host ${OPENSSL_IA32CAP_ENV} itsthenetwork/alpine-ncat --ssl --send-only -v localhost 5455
+
+sleep 5
+
+log "Verify we have received the data in syslog-ssl topic"
+playground topic consume --topic syslog-ssl --min-expected-messages 1 --timeout 60
+
+log "Check the connect log for native library load failures"
+if docker logs connect 2>&1 | grep -E "UnsatisfiedLinkError"
+then
+     logerror "native library load failure found in connect log"
+     exit 1
+fi
+log "no UnsatisfiedLinkError in connect log"
