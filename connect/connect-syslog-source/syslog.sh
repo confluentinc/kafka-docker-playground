@@ -22,10 +22,22 @@ docker exec connect java -XshowSettings:properties -version 2>&1 | grep -E "os.a
 # netty.event.group.type defaults to EPOLL only when netty's native epoll library loads, and
 # syslog.ssl.provider defaults to OPENSSL only when netty-tcnative loads; otherwise NIO / JDK.
 log "Resolved native-dependent defaults (netty.event.group.type, syslog.ssl.provider)"
-curl -s -X PUT -H "Content-Type: application/json" \
-     --data '{"connector.class": "io.confluent.connect.syslog.SyslogSourceConnector", "syslog.listener": "TCPSSL", "syslog.port": "5455"}' \
-     http://localhost:8083/connector-plugins/SyslogSourceConnector/config/validate \
-     | jq -r '.configs[].definition | select(.name == "netty.event.group.type" or .name == "syslog.ssl.provider") | "\(.name) = \(.default_value)"'
+RESOLVED_DEFAULTS=""
+for i in $(seq 1 12)
+do
+     RESOLVED_DEFAULTS=$(curl -s -X PUT -H "Content-Type: application/json" \
+          --data '{"connector.class": "io.confluent.connect.syslog.SyslogSourceConnector", "syslog.listener": "TCPSSL", "syslog.port": "5455"}' \
+          http://localhost:8083/connector-plugins/SyslogSourceConnector/config/validate \
+          | jq -r '.configs[].definition | select(.name == "netty.event.group.type" or .name == "syslog.ssl.provider") | "\(.name) = \(.default_value)"' 2>/dev/null)
+     [ $(echo "$RESOLVED_DEFAULTS" | grep -c " = ") -eq 2 ] && break
+     sleep 5
+done
+if [ $(echo "$RESOLVED_DEFAULTS" | grep -c " = ") -ne 2 ]
+then
+     logerror "could not resolve netty.event.group.type / syslog.ssl.provider defaults"
+     exit 1
+fi
+echo "$RESOLVED_DEFAULTS"
 
 # s390x: itsthenetwork/alpine-ncat publishes no s390x image, so ncat runs emulated under QEMU,
 # whose AES-NI emulation corrupts TLS. OPENSSL_ia32cap=0x0 disables the emulated AES-NI path.
