@@ -24,6 +24,9 @@ services:
     ports:
       - "2222:22"
     entrypoint: /usr/sbin/sshd -D
+    environment:
+      # sshd runs under QEMU on s390x; see docker-compose.plaintext.yml
+      OPENSSL_ia32cap: "0x0"
 
   connect:
     hostname: connect.kerberos-demo.local
