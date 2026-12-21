@@ -2,16 +2,20 @@
 services:
   sftp-server:
     image: atmoz/sftp
+    platform: linux/amd64
+    environment:
+      # QEMU-emulated OpenSSL produces host-key signatures JSch rejects ("verify: false") on s390x
+      OPENSSL_ia32cap: "0x0"
     hostname: sftp-server
     container_name: sftp-server
     ports:
       - "2222:22"
     command: foo:pass:::upload
     volumes:
-      - ../../connect/connect-sftp-sink/ssh_host_rsa_key.pub:/home/foo/.ssh/keys/id_rsa.pub:ro
+      - ../../connect/connect-sftp-sink/ssh_host_rsa_key.pub:/home/foo/.ssh/keys/id_rsa.pub:ro,z
 
   connect:
     volumes:
-      - ../../connect/connect-sftp-sink/ssh_host_rsa_key.pem:/tmp/ssh_host_rsa_key.pem:ro
+      - ../../connect/connect-sftp-sink/ssh_host_rsa_key.pem:/tmp/ssh_host_rsa_key.pem:ro,z
     environment:
       CONNECT_PLUGIN_PATH: /usr/share/confluent-hub-components/confluentinc-kafka-connect-sftp

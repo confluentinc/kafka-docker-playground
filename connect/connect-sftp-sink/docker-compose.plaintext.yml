@@ -2,6 +2,10 @@
 services:
   sftp-server:
     image: atmoz/sftp
+    platform: linux/amd64
+    environment:
+      # QEMU-emulated OpenSSL produces host-key signatures JSch rejects ("verify: false") on s390x
+      OPENSSL_ia32cap: "0x0"
     hostname: sftp-server
     container_name: sftp-server
     ports:
