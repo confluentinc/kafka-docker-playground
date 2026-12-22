@@ -2,6 +2,7 @@
 services:
   cassandra:
     image: cassandra:3.0
+    platform: linux/amd64
     hostname: cassandra
     container_name: cassandra
 
