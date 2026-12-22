@@ -18,6 +18,9 @@ then
      # much slower, so also allow a longer startup wait. Not applied on native hosts.
      export CASSANDRA_JAVA_TOOL_OPTIONS="-Xint"
      CASSANDRA_MAX_WAIT_SECS=${CASSANDRA_MAX_WAIT_SECS:-1200}
+     # The connector's startup statement (keyspace/table creation) exceeded the driver's 2s default
+     # (DriverTimeoutException: Query timed out after PT2S) against the emulated Cassandra.
+     CASSANDRA_EXECUTE_TIMEOUT_CONFIG='"cassandra.execute.timeout.ms": "120000",'
 fi
 
 PLAYGROUND_ENVIRONMENT=${PLAYGROUND_ENVIRONMENT:-"plaintext"}
@@ -69,6 +72,7 @@ playground connector create-or-update --connector cassandra-sink  << EOF
      "cassandra.keyspace" : "test",
      "cassandra.consistency.level": "ONE",
      "cassandra.local.datacenter":"$DATACENTER",
+     $CASSANDRA_EXECUTE_TIMEOUT_CONFIG
      "confluent.license": "",
      "confluent.topic.bootstrap.servers": "broker:9092",
      "confluent.topic.replication.factor": "1",
