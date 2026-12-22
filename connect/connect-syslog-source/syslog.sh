@@ -101,6 +101,36 @@ sleep 5
 log "Verify we have received the data in syslog-ssl topic"
 playground topic consume --topic syslog-ssl --min-expected-messages 1 --timeout 60
 
+log "Creating Syslog Source connector with UDP listener"
+playground connector create-or-update --connector syslog-source-udp  << EOF
+{
+     "tasks.max": "1",
+     "connector.class": "io.confluent.connect.syslog.SyslogSourceConnector",
+     "syslog.port": "5456",
+     "syslog.listener": "UDP",
+     "topic": "syslog-udp",
+     "confluent.license": "",
+     "confluent.topic.bootstrap.servers": "broker:9092",
+     "confluent.topic.replication.factor": "1"
+}
+EOF
+
+sleep 10
+
+# Sent from inside the connect container with bash's /dev/udp; UDP is connectionless, so the
+# message is sent 3 times and at least 1 is expected.
+log "Test with sample syslog-formatted message sent over UDP"
+for i in 1 2 3
+do
+     docker exec connect bash -c 'echo "<34>1 2003-10-11T22:14:15.003Z mymachine.example.com su - ID47 - Your refrigerator is running over UDP" > /dev/udp/127.0.0.1/5456'
+     sleep 1
+done
+
+sleep 5
+
+log "Verify we have received the data in syslog-udp topic"
+playground topic consume --topic syslog-udp --min-expected-messages 1 --timeout 60
+
 log "Check the connect log for native library load failures"
 if docker logs connect 2>&1 | grep -E "UnsatisfiedLinkError"
 then
