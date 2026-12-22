@@ -11,6 +11,15 @@ then
      exit 111
 fi
 
+if is_s390x
+then
+     # cassandra:3.0 has no s390x image, so it runs amd64 under QEMU, where its JIT-compiled JVM never
+     # finished starting. Interpreted mode (-Xint) is the QEMU workaround for JVM containers, but it is
+     # much slower, so also allow a longer startup wait. Not applied on native hosts.
+     export CASSANDRA_JAVA_TOOL_OPTIONS="-Xint"
+     CASSANDRA_MAX_WAIT_SECS=${CASSANDRA_MAX_WAIT_SECS:-1200}
+fi
+
 PLAYGROUND_ENVIRONMENT=${PLAYGROUND_ENVIRONMENT:-"plaintext"}
 playground start-environment --environment "${PLAYGROUND_ENVIRONMENT}" --docker-compose-override-file "${PWD}/docker-compose.plaintext.yml"
 
@@ -19,7 +28,7 @@ log "Getting value for cassandra.local.datacenter (2.0.x only), see https://docs
 # The cassandra container is "started" long before it accepts CQL connections (port 9042),
 # which takes several minutes when emulated (e.g. amd64 image under QEMU on s390x).
 # Retry until cqlsh returns a datacenter instead of failing on "Connection refused".
-CASSANDRA_MAX_WAIT_SECS=600
+CASSANDRA_MAX_WAIT_SECS=${CASSANDRA_MAX_WAIT_SECS:-600}
 CASSANDRA_WAITED_SECS=0
 DATACENTER=""
 until DATACENTER=$(docker exec cassandra cqlsh -e 'SELECT data_center FROM system.local;' 2>/dev/null | head -4 | tail -1 | tr -d ' ') && [ -n "$DATACENTER" ]

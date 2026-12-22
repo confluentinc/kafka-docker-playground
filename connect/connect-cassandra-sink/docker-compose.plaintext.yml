@@ -3,6 +3,10 @@ services:
   cassandra:
     image: cassandra:3.0
     platform: linux/amd64
+    environment:
+      # Only set on s390x (exported by cassandra-sink.sh), empty elsewhere: forces the JVM into
+      # interpreted mode because the JIT-compiled JVM stalls under QEMU emulation
+      JAVA_TOOL_OPTIONS: "${CASSANDRA_JAVA_TOOL_OPTIONS:-}"
     hostname: cassandra
     container_name: cassandra
 
