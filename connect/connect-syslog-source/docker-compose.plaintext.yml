@@ -4,5 +4,6 @@ services:
   connect:
     ports:
       - '5454:5454'
+      - '5455:5455'
     environment:
       CONNECT_PLUGIN_PATH: /usr/share/confluent-hub-components/confluentinc-kafka-connect-syslog
