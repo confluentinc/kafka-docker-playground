@@ -14,7 +14,7 @@ RUN chmod 777 /opt/pivotal
 RUN apt-get update && \
     apt-get install -y openjdk-8-jdk
 
-RUN ln -s /usr/lib/jvm/java-8-openjdk-amd64 current_java
+RUN ln -s /usr/lib/jvm/java-8-openjdk-$(dpkg --print-architecture) current_java
 RUN apt-get install -y unzip zip
 
 #Add gemfire installation file
