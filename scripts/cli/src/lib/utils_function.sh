@@ -4474,50 +4474,108 @@ function display_ngrok_warning () {
   check_if_continue
 }
 
+function azure_ci_login () {
+  if [ -z "$AZ_CLIENT_ID" ] || [ -z "$AZ_TENANT_ID" ] || [ -z "$AZ_CLIENT_SECRET" ]; then
+    logerror "❌ CI Mode Error: AZ_CLIENT_ID, AZ_CLIENT_SECRET and AZ_TENANT_ID must be set"
+    return 1
+  fi
+  log "🚀 GitHub Action detected: Logging in via Service Principal (MFA-exempt)"
+  if ! az login --service-principal -u "$AZ_CLIENT_ID" -p "$AZ_CLIENT_SECRET" --tenant "$AZ_TENANT_ID" > /dev/null 2>&1; then
+    logerror "❌ Service Principal login failed (AZ_CLIENT_SECRET)"
+    return 1
+  fi
+}
+
 function login_and_maybe_set_azure_subscription () {
 
-  if [ ! -z "$AZ_USER" ] && [ ! -z "$AZ_PASS" ]
-  then
-    log "🫐 Logging to Azure using environment variables AZ_USER and AZ_PASS "
-    set +e
-    az logout
-    set -e
-    az login -u "$AZ_USER" -p "$AZ_PASS" > /dev/null 2>&1
-  else
-    logerror "❌ AZ_USER and AZ_PASS environment variables are not set (for Confluent employees, that is simply your Confluent email address and Okta password)"
-    exit 1
+  # 1. Warn if legacy AZ_PASS is being used
+  if [ ! -z "$AZ_PASS" ]; then
+    logwarn "AZ_PASS detected. User/Password login is no longer supported due to MFA requirements."
+    logwarn "Please unset AZ_PASS and use interactive login locally (https://learn.microsoft.com/en-us/cli/azure/authenticate-azure-cli-interactively?view=azure-cli-latest), or Service Principal in CI."
   fi
 
-  # when AZURE_SUBSCRIPTION_NAME env var is set, we need to set the correct subscription
-  if [ ! -z "$AZURE_SUBSCRIPTION_NAME" ]
-  then
-    log "💙 AZURE_SUBSCRIPTION_NAME ($AZURE_SUBSCRIPTION_NAME) is set, searching for subscription id..."
-    if [ ! -z "$GITHUB_RUN_NUMBER" ]
+  # 2. Authentication Logic
+  # a subscription is listed once per cached identity (your user, an old service principal): the one logged in now
+  azure_login_type="user"
+  if [ ! -z "$GITHUB_RUN_NUMBER" ]; then
+    # CI/CD Mode: Use Service Principal (AZ_CLIENT_ID + AZ_CLIENT_SECRET)
+    # no Azure login configured for CI: an example is skipped
+    if { [ -z "$AZ_CLIENT_ID" ] || [ -z "$AZ_CLIENT_SECRET" ]; } && [ "${FUNCNAME[1]}" == "main" ]
     then
-      az account list --query "[?name=='$AZURE_SUBSCRIPTION_NAME']" | jq -r '.[].id'
+      logwarn "⏭️ CI has no Azure login (AZ_CLIENT_ID or AZ_CLIENT_SECRET is not set), skipping"
+      exit 111
     fi
-    subscriptionId=$(az account list --query "[?name=='$AZURE_SUBSCRIPTION_NAME']" | jq -r '.[].id')
-    if [ -z "$GITHUB_RUN_NUMBER" ]
+    azure_login_type="servicePrincipal"
+    azure_ci_login || exit 1
+  elif [ ! -z "$AZ_CLIENT_ID" ] && [ ! -z "$AZ_CLIENT_SECRET" ] && [ ! -z "$AZ_TENANT_ID" ]; then
+    azure_login_type="servicePrincipal"
+    # Local Mode with the same Service Principal as CI: no browser needed
+    log "🤖 Local detected with AZ_CLIENT_ID, AZ_CLIENT_SECRET and AZ_TENANT_ID set (env or playground secrets): Logging in via Service Principal (MFA-exempt)"
+    if ! az login --service-principal \
+             -u "$AZ_CLIENT_ID" \
+             -p "$AZ_CLIENT_SECRET" \
+             --tenant "$AZ_TENANT_ID" > /dev/null 2>&1
     then
-      log "💙 setting up account to use subscription $AZURE_SUBSCRIPTION_NAME ($subscriptionId)"
+      logerror "❌ Service Principal login failed, check AZ_CLIENT_ID, AZ_CLIENT_SECRET and AZ_TENANT_ID (playground account azure check explains why)"
+      logerror "💡 to use your own az login instead, with no stored secret: playground secrets delete AZ_CLIENT_SECRET"
+      exit 1
     fi
-    az account set --subscription $subscriptionId
   else
-    # check if confluent employee, in that case enforce AZURE_SUBSCRIPTION_NAME
-    userEmail=$(az account show | jq -r '.user.name')
-    if [[ $userEmail == *"confluent.io"* ]]
+    # Local Mode: your own az login, reused while the tenant keeps it valid (sign-in frequency)
+    if [ "$(az account show --query user.type -o tsv 2> /dev/null)" == "user" ] && az account get-access-token --query expiresOn -o tsv > /dev/null 2>&1
     then
-      logerror "🔒 Confluent employee detected, please set AZURE_SUBSCRIPTION_NAME environment variable to be sure to use correct subscription !"
-      if [ -z "$GITHUB_RUN_NUMBER" ]
-      then
-        logerror "✨ Here is the list of subscriptions using az account list, please choose one accordingly (for GTS, it should be COPS)"
-        az account list --query "[].{name:name, isDefault:isDefault, tenantId:tenantId}" | jq -r '.[] | "name: \(.name), isDefault: \(.isDefault), tenantId: \(.tenantId)"'
+      log "🫐 Local detected: reusing the az login of $(az account show --query user.name -o tsv)"
+    else
+      log "🫐 Local detected: Opening browser for interactive MFA login..."
+      log "💡 the next runs reuse this az session while it is valid"
+      az login
+    fi
+  fi
+
+  # 3. Handle Subscription Selection
+  if [ ! -z "$AZURE_SUBSCRIPTION_NAME" ]; then
+    log "💙 AZURE_SUBSCRIPTION_NAME ($AZURE_SUBSCRIPTION_NAME) is set, searching for id..."
+
+    subscriptionId=$(az account list --query "[?name=='$AZURE_SUBSCRIPTION_NAME' && user.type=='$azure_login_type'].id | [0]" -o tsv)
+
+    if [ -z "$subscriptionId" ]; then
+        logerror "❌ Could not find subscription: $AZURE_SUBSCRIPTION_NAME (as $azure_login_type $(az account show --query user.name -o tsv 2> /dev/null))"
+        exit 1
+    fi
+
+    [ -z "$GITHUB_RUN_NUMBER" ] && log "💙 Setting subscription to $AZURE_SUBSCRIPTION_NAME ($subscriptionId)"
+    az account set --subscription "$subscriptionId"
+    if [ "$(az account show --query user.type -o tsv 2> /dev/null)" != "$azure_login_type" ]; then
+        stale=$(az account show --query user.name -o tsv 2> /dev/null)
+        logerror "❌ az selected $AZURE_SUBSCRIPTION_NAME with the cached identity $stale instead of the $azure_login_type logged in now"
+        logerror "👉 az logout --username $stale, then run the example again"
+        exit 1
+    fi
+
+  else
+    # 4. Confluent Safety Check
+    userEmail=$(az account show --query "user.name" -o tsv)
+    
+    if [[ $userEmail == *"confluent.io"* ]]; then
+      logerror "🔒 Confluent account detected. Please set AZURE_SUBSCRIPTION_NAME to ensure correct billing/env!"
+      if [ -z "$GITHUB_RUN_NUMBER" ]; then
+        logerror "✨ Available subscriptions:"
+        az account list --query "[].{name:name, tenantId:tenantId}" -o table
       fi
       exit 1
     fi
 
-    default_subscription=$(az account list --query "[?isDefault].name" | jq -r '.[0]')
-    log "💎 AZURE_SUBSCRIPTION_NAME is not set, using default subscription $default_subscription"
+    default_sub=$(az account show --query "name" -o tsv)
+    log "💎 AZURE_SUBSCRIPTION_NAME not set, using default: $default_sub"
+  fi
+
+  if [ -z "$GITHUB_RUN_NUMBER" ]
+  then
+    if [ -z "$AZ_USER" ]
+    then
+        AZ_USER=$(az account show --query "user.name" -o tsv)
+    fi
+    log "👤 Logged in as: $AZ_USER"
   fi
 }
 
